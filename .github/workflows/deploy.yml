@@ -1,0 +1,72 @@
+name: Deploy test site
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/15 * * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+      changed: ${{ steps.sha.outputs.changed }}
+    steps:
+      - id: sha
+        run: |
+          SHA=$(git ls-remote https://github.com/globalwetlands-network/glowdex refs/heads/develop | cut -f1)
+          DEPLOYED=$(curl -fsS https://globalwetlands-network.github.io/mbcam-test/version.txt || true)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          if [ "$SHA" != "$DEPLOYED" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: globalwetlands-network/glowdex
+          ref: develop
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+        env:
+          VITE_MAPBOX_TOKEN: ${{ secrets.VITE_MAPBOX_TOKEN }}
+          VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_DATA_STORE_URL: ${{ vars.VITE_DATA_STORE_URL }}
+          PAGES_BASE_PATH: ${{ vars.PAGES_BASE_PATH }}
+          VITE_GMW_LAYER_ENABLED: ${{ vars.VITE_GMW_LAYER_ENABLED }}
+          VITE_GMW_MAPBOX_TOKEN: ${{ vars.VITE_GMW_MAPBOX_TOKEN }}
+          VITE_PUBLIC_POSTHOG_ENABLED: ${{ vars.VITE_PUBLIC_POSTHOG_ENABLED }}
+          VITE_PUBLIC_CONFERENCE_MODE: ${{ vars.VITE_PUBLIC_CONFERENCE_MODE }}
+          VITE_PUBLIC_FEATURE_AI_SUGGESTIONS: ${{ vars.VITE_PUBLIC_FEATURE_AI_SUGGESTIONS }}
+      - run: |
+          cp dist/index.html dist/404.html
+          echo "${{ needs.check.outputs.sha }}" > dist/version.txt
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+      - id: deployment
+        uses: actions/deploy-pages@v4
